@@ -1,5 +1,6 @@
 
 
+import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 import 'package:firebase_core/firebase_core.dart';
@@ -26,6 +27,9 @@ import 'package:wisper/app/modules/profile/views/person/others_person_screen.dar
 import 'package:wisper/app/modules/chat/views/group/group_message_screen.dart';
 
 import 'package:smile_id/smile_id.dart';
+// FlutterConfig lives in the plugin's generated messages file and is not
+// re-exported from smile_id.dart, so it has to be imported directly.
+import 'package:smile_id/generated/smileid_messages.g.dart';
 import 'package:wisper/firebase_options.dart';
 import 'package:wisper/push_notification.dart';
 
@@ -66,19 +70,22 @@ void main() async {
     );
   };
 
-  // Initialize SmileID SDK.
+  // Initialize Smile ID, handing it the credentials rather than letting it
+  // go looking for them.
   //
-  // Guarded, because this is what App Review kept crashing on: the iOS SDK
-  // reads smile_config.json from the app bundle and traps if it is missing,
-  // killing the app on launch before a single frame is drawn. Identity
-  // verification is one feature; it must never take the whole app down, and
-  // a reviewer who cannot open the app rejects the build.
-  try {
-    SmileID.initialize(useSandbox: false, enableCrashReporting: false);
-  } catch (e, stack) {
-    debugPrint('SmileID could not start, continuing without it: $e');
-    debugPrintStack(stackTrace: stack);
-  }
+  // This is what App Review crashed on, twice. `SmileID.initialize()` with no
+  // config makes the iOS SDK read smile_config.json out of the app bundle
+  // itself, through `SmileID.getConfig(from:)`, which traps on anything it
+  // does not like: a missing file, or one it cannot decode. That trap is a
+  // Swift assertion failure raised inside a Flutter platform-channel handler,
+  // so it kills the process outright -- a Dart try/catch around this call
+  // cannot catch it. That is why guarding it changed nothing and build 35
+  // crashed on launch exactly as build 28 had.
+  //
+  // Reading the file here puts every failure somewhere Dart can handle, and
+  // `initializeWithConfig` passes the values straight in, so the trapping
+  // code path is never entered.
+  await _initSmileID();
 
   // Local set-up only. Nothing above runApp may touch the network: the first
   // frame cannot be drawn until main() reaches runApp, so anything that waits
@@ -208,5 +215,53 @@ Future<void> _initFCMToken() async {
     debugPrint("✅ FCM Token: $fcmToken");
   } catch (e) {
     debugPrint("❌ FCM Token Error: $e");
+  }
+}
+
+
+/// Starts Smile ID from `assets/smile_config.json`.
+///
+/// Returns normally whatever happens. See the call site in main() for why the
+/// SDK must never be left to find this file by itself on iOS.
+Future<void> _initSmileID() async {
+  try {
+    final raw = await rootBundle.loadString('assets/smile_config.json');
+    final json = jsonDecode(raw) as Map<String, dynamic>;
+
+    // The key names are the ones the Smile ID portal writes into the file.
+    final partnerId = (json['partner_id'] ?? '').toString();
+    final authToken = (json['auth_token'] ?? '').toString();
+    final prodUrl = (json['production_lambda_url'] ?? '').toString();
+    final sandboxUrl = (json['test_lambda_url'] ?? '').toString();
+
+    // A missing value means the file is not usable. Substituting a default
+    // would only move the failure to the first person who tries to verify.
+    if (partnerId.isEmpty ||
+        authToken.isEmpty ||
+        prodUrl.isEmpty ||
+        sandboxUrl.isEmpty) {
+      debugPrint(
+        'SmileID: smile_config.json is missing a required value; '
+        'identity verification is off for this run.',
+      );
+      return;
+    }
+
+    SmileID.initializeWithConfig(
+      config: FlutterConfig(
+        partnerId: partnerId,
+        authToken: authToken,
+        prodBaseUrl: prodUrl,
+        sandboxBaseUrl: sandboxUrl,
+      ),
+      useSandbox: false,
+      enableCrashReporting: false,
+    );
+  } catch (e, stack) {
+    // Identity verification is one feature; it must never take the whole app
+    // down. A reviewer who cannot launch the app rejects the build, and a
+    // user who cannot launch it deletes it.
+    debugPrint('SmileID could not start, continuing without it: $e');
+    debugPrintStack(stackTrace: stack);
   }
 }

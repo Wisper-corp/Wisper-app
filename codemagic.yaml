@@ -44,23 +44,40 @@ workflows:
         # is still generated and installed.
         script: flutter config --enable-swift-package-manager
 
-      - name: Write the Smile ID config into the iOS bundle
-        # The iOS SDK reads smile_config.json from the app bundle and traps
-        # when it is absent -- which is what crashed build 28 on launch for
-        # App Review, since the file only ever existed under android/.
+      - name: Write the Smile ID config
+        # Two copies, for two different readers.
         #
-        # It holds a partner auth token, so it is written here from the
-        # SMILE_CONFIG variable rather than committed. The Xcode project
-        # already references the path; this puts the file at it.
+        # assets/smile_config.json is the one that matters now: main.dart
+        # reads it and hands the values to the SDK explicitly, so the SDK
+        # never looks for the file itself. ios/ keeps its copy because the
+        # Xcode project still references that path and the build fails
+        # without it.
+        #
+        # The file holds a partner auth token, so it comes from the
+        # SMILE_CONFIG variable rather than the repository.
+        #
+        # All four keys are checked, not merely that the JSON parses: a file
+        # that parses but is missing a key is what App Review crashed on, and
+        # a build is a much cheaper place to discover that than a review.
         script: |
           if [ -z "$SMILE_CONFIG" ]; then
-            echo "SMILE_CONFIG is not set -- the build would crash on launch."
+            echo "SMILE_CONFIG is not set -- identity verification would be off."
             exit 1
           fi
-          printf '%s' "$SMILE_CONFIG" > ios/smile_config.json
-          python3 -c "import json;json.load(open('ios/smile_config.json'))" \
-            || { echo "SMILE_CONFIG is not valid JSON"; exit 1; }
-          echo "wrote ios/smile_config.json ($(wc -c < ios/smile_config.json) bytes)"
+          mkdir -p assets
+          printf '%s' "$SMILE_CONFIG" > assets/smile_config.json
+          cp assets/smile_config.json ios/smile_config.json
+          python3 -c "
+          import json, sys
+          d = json.load(open('assets/smile_config.json'))
+          need = ['partner_id', 'auth_token',
+                  'production_lambda_url', 'test_lambda_url']
+          missing = [k for k in need if not str(d.get(k, '')).strip()]
+          if missing:
+              sys.exit('SMILE_CONFIG is missing: ' + ', '.join(missing))
+          print('smile_config.json has all four keys')
+          "
+          echo "wrote assets/ and ios/ copies ($(wc -c < assets/smile_config.json) bytes)"
 
       - name: Fetch packages
         script: flutter pub get

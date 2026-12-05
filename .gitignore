@@ -51,3 +51,5 @@ output/
 # Smile ID credentials. The iOS copy is written at build time from the
 # SMILE_CONFIG variable; the token must not live in the repository.
 ios/smile_config.json
+# Same credentials, read by main.dart and passed to the SDK explicitly.
+assets/smile_config.json
